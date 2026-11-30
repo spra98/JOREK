@@ -109,7 +109,7 @@ real*8  :: I_halo, I_net,TPF, q02, q95, q99
 real*8, allocatable :: qval(:), radav(:)
 
 real*8  :: R_axis,Z_axis,s_axis,t_axis
-real*8  :: current_tot, offset_Ip, Ip_oint_mean, max_Ip_oint_asymm,, max_Ip_asymm,, current_tot_p(n_plane), beta_p, beta_n, beta_t, aminor, current_MA, current_p_MA(n_plane), current_R_tot
+real*8  :: current_tot, offset_Ip, Ip_oint_mean, max_Ip_oint_asymm, max_Ip_asymm, current_tot_p(n_plane), beta_p, beta_n, beta_t, aminor, current_MA, current_p_MA(n_plane), current_R_tot
 real*8  :: xjac, xjac_R, xjac_Z, BigR, wst, P_int, P_e_int, P_i_int, C_intern, zj0, ps0, r0, T0, Te0, Ti0
 real*8  :: Vol, Volume, Area, Bgeo, area1, surface_area 
 real*8  :: psi_as_coord
