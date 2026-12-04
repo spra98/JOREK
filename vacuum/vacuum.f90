@@ -617,7 +617,7 @@ module vacuum
 
         if (halo_freeb .AND. CARIDDI_mode) then
 
-          read(file_handle) n_wall_curr_i, n_wall_curr_e, n_shell_curr_e, n_wall_curr_e,n_dof_starwall
+          read(file_handle) n_wall_curr_i, n_wall_curr_e, n_shell_curr_e ,n_dof_starwall
 
           if ( allocated(wall_curr_i) ) deallocate(wall_curr_i)
           allocate( wall_curr_i(n_wall_curr_i) )
@@ -2605,12 +2605,18 @@ module vacuum
   real*8   :: l_size, psi_pres, zj_pres
   integer             :: index_start_realsp, index_end_realsp, real_entry_index, s_resp, s_harm, index
   integer             :: e_bndelem, e_vertex, e_node, e_node_bnd, s_node_bnd, e_dof, e_index, e_dir, e_tor, e_harm, e_resp
-  logical             :: force_balance
+  logical             :: debug_jacobian
   real*8              :: phi_query, J_R_gauss,J_Z_gauss,J_phi_gauss,dJ_R_dt_gauss,dJ_Z_dt_gauss,dJ_phi_dt_gauss
   real*8              :: ds_dl , n_R, n_Z
   real*8, ALLOCATABLE :: Jn_gauss_vec(:), Jnbez_gauss_vec(:)
   real*8              :: Ielecw_gauss_full(sr%n_electrode_w), IelecJ_gauss_full(sr%n_electrode_J)
   real*8              :: Ielecw_gauss(sr%n_electrode_w-1), IelecJ_gauss(sr%n_electrode_J-1)
+  
+  ! --- Debug the jacobian matrices dJn/dpsi and dJn/dzj ?
+  debug_jacobian = .false.
+    
+  ! mu0 factor, important to produce SI currents!
+  fact_mu0 = 1.d0/mu_zero
 
   ! Writing transformation matrix real-space -> Bezier
   Npts_tot = n_gauss * n_plane * bnd_elm_list%n_bnd_elements
@@ -2628,12 +2634,10 @@ module vacuum
       
   npol     = bnd_elm_list%n_bnd_elements * n_gauss
   if (my_id.eq. 0) write(*,*) 'get_delta_Ielec: NPOL =', npol
-  
-  ! mu0 factor, important to get to SI currents!
-  fact_mu0 = 1.d0/mu_zero
 
   if (.not. allocated(identity_mat)) allocate(identity_mat(Npts_tot, Npts_tot))
-
+  
+  ! Real2Bez matrix calculation
   identity_mat = 0.d0
   do jj = 1 , Npts_tot
     identity_mat(jj,jj) = 1.d0
@@ -2774,10 +2778,13 @@ module vacuum
 
         index_start_realsp =  (s_bndelem-1)*n_gauss+1+(mp-1)*npol
         index_end_realsp   =   s_bndelem*n_gauss+(mp-1)*npol
-        ! Compute the reference J_normal at the previous step
-        J_normal_past (index_start_realsp : index_end_realsp) = &
-            ( ( zj((mp-1)*n_gauss+1:mp*n_gauss) * psi_s((mp-1)*n_gauss+1:mp*n_gauss)) ) &
-                    / sqrt(R_s(:)**2.d0 + Z_s(:)**2.d0) / (F0*R(:)) * sign_out
+
+        if (debug_jacobian) then
+          ! Compute the reference J_normal at the previous step
+          J_normal_past (index_start_realsp : index_end_realsp) = &
+              ( ( zj((mp-1)*n_gauss+1:mp*n_gauss) * psi_s((mp-1)*n_gauss+1:mp*n_gauss)) ) &
+                      / sqrt(R_s(:)**2.d0 + Z_s(:)**2.d0) / (F0*R(:)) * sign_out
+        endif
 
       enddo
     enddo   ! s_bndelem
@@ -2867,32 +2874,42 @@ module vacuum
     response_R_psis = MATMUL(real2bez, R_psis )
     
     ! RESCALE J_normal for SI units! 
-    J_normal_past = J_normal_past * fact_mu0
     J_normal_pres = J_normal_pres * fact_mu0
     ! Calculate J_normal in Bezier
     do jj = 1,sr%nd_bez
-      Jn_bez_past(jj) = sum(real2bez(jj,:) * J_normal_past(:))
       Jn_bez_pres(jj) = sum(real2bez(jj,:) * J_normal_pres(:))
     enddo
+
+    if (debug_jacobian) then 
+      J_normal_past = J_normal_past * fact_mu0
+      do jj = 1,sr%nd_bez
+        Jn_bez_past(jj) = sum(real2bez(jj,:) * J_normal_past(:))
+      enddo
+      Ielec_w_pre_full(:) = 0.d0 
+      Ielec_J_pre_full(:) = 0.d0
+      Ielec_w_pre(:) = 0.d0 
+      Ielec_J_pre(:) = 0.d0 
+      do i =1,sr%n_electrode_w
+        Ielec_w_pre_full(i) = -sum(sr%Jmat_w(i,:)*Jn_bez_past(:))
+      end do
+      Ielec_w_pre(:) = Ielec_w_pre_full(1:sr%n_electrode_w-1)
+      do i =1,sr%n_electrode_J
+        Ielec_J_pre_full(i) = sum(sr%Jmat_J(i,:)*Jn_bez_past(:))
+      end do
+      Ielec_J_pre(:) = Ielec_J_pre_full(1:sr%n_electrode_J-1)
+
+    endif
     
-    Ielec_w_pre_full(:) = 0.d0 
-    Ielec_J_pre_full(:) = 0.d0
-    Ielec_w_pre(:) = 0.d0 
-    Ielec_J_pre(:) = 0.d0 
 
     ! Compute I_elec from physics (at the previous time step!)
     do i =1,sr%n_electrode_w
-      Ielec_w_pre_full(i) = -sum(sr%Jmat_w(i,:)*Jn_bez_past(:))
       Ielec_w_now_full(i) = -sum(sr%Jmat_w(i,:)*Jn_bez_pres(:))
     end do
-    Ielec_w_pre(:) = Ielec_w_pre_full(1:sr%n_electrode_w-1)
     Ielec_w_now(:) = Ielec_w_now_full(1:sr%n_electrode_w-1)
 
     do i =1,sr%n_electrode_J
-      Ielec_J_pre_full(i) = sum(sr%Jmat_J(i,:)*Jn_bez_past(:))
       Ielec_J_now_full(i) = sum(sr%Jmat_J(i,:)*Jn_bez_pres(:))
     end do
-    Ielec_J_pre(:) = Ielec_J_pre_full(1:sr%n_electrode_J-1)
     Ielec_J_now(:) = Ielec_J_now_full(1:sr%n_electrode_J-1)
 
     n_steps = sum(nstep_n)
@@ -2900,119 +2917,122 @@ module vacuum
     
 
     !!!!!! ALLOCATE ELECTRODE CURRENT MATRICES FOR POSTPROC !!!!!!!!!!!!!!!!!!!!!!
+    
+    if (debug_jacobian) then 
+      !!! Ielecw_phys_mat
+      if (.not. allocated (Ielecw_phys_mat_past)) then 
+          write(*,*) 'Allocating Ielecw_phys_mat_past with', sr%n_electrode_w-1 , n_steps
+          allocate( Ielecw_phys_mat_past(sr%n_electrode_w-1 , n_steps) )
+          Ielecw_phys_mat_past(:,:) = 0.d0
+      end if  
+      if (.not. allocated (Ielecw_phys_mat_pres)) then 
+          write(*,*) 'Allocating Ielecw_phys_mat_pres with', sr%n_electrode_w-1 , n_steps
+          allocate( Ielecw_phys_mat_pres(sr%n_electrode_w-1 , n_steps) )
+          Ielecw_phys_mat_pres(:,:) = 0.d0
+      end if 
+      !!! IelecJ_phys_mat
+      if (.not. allocated (IelecJ_phys_mat_past)) then 
+          write(*,*) 'Allocating Ielecj_phys_mat_past with', sr%n_electrode_j-1 , n_steps
+          allocate( IelecJ_phys_mat_past(sr%n_electrode_j-1 , n_steps) )
+          IelecJ_phys_mat_past(:,:) = 0.d0
+      end if  
+      if (.not. allocated (IelecJ_phys_mat_pres)) then 
+          write(*,*) 'Allocating Ielecj_phys_mat_pres with', sr%n_electrode_j-1 , n_steps
+          allocate( IelecJ_phys_mat_pres(sr%n_electrode_j-1 , n_steps) )
+          IelecJ_phys_mat_pres(:,:) = 0.d0
+      end if   
+      !!! Ielecw_phys_mat_past_full 
+      if (.not. allocated (Ielecw_phys_mat_past_full)) then 
+        write(*,*) 'Allocating Ielecw_phys_mat_past_full with', sr%n_electrode_w, n_steps
+        allocate( Ielecw_phys_mat_past_full(sr%n_electrode_w , n_steps) )
+        Ielecw_phys_mat_past_full(:,:) = 0.d0
+      end if
+      !!! Ielecw_phys_mat_pres_full
+      if (.not. allocated (Ielecw_phys_mat_pres_full)) then 
+        write(*,*) 'Allocating Ielecw_phys_mat_pres_full with', sr%n_electrode_w, n_steps
+        allocate( Ielecw_phys_mat_pres_full(sr%n_electrode_w , n_steps) )
+        Ielecw_phys_mat_pres_full(:,:) = 0.d0
+      end if
 
-    !!! Ielecw_phys_mat
-    if (.not. allocated (Ielecw_phys_mat_past)) then 
-        write(*,*) 'Allocating Ielecw_phys_mat_past with', sr%n_electrode_w-1 , n_steps
-        allocate( Ielecw_phys_mat_past(sr%n_electrode_w-1 , n_steps) )
-        Ielecw_phys_mat_past(:,:) = 0.d0
-    end if  
-    if (.not. allocated (Ielecw_phys_mat_pres)) then 
-        write(*,*) 'Allocating Ielecw_phys_mat_pres with', sr%n_electrode_w-1 , n_steps
-        allocate( Ielecw_phys_mat_pres(sr%n_electrode_w-1 , n_steps) )
-        Ielecw_phys_mat_pres(:,:) = 0.d0
-    end if 
-    !!! IelecJ_phys_mat
-    if (.not. allocated (IelecJ_phys_mat_past)) then 
-        write(*,*) 'Allocating Ielecj_phys_mat_past with', sr%n_electrode_j-1 , n_steps
-        allocate( IelecJ_phys_mat_past(sr%n_electrode_j-1 , n_steps) )
-        IelecJ_phys_mat_past(:,:) = 0.d0
-    end if  
-    if (.not. allocated (IelecJ_phys_mat_pres)) then 
-        write(*,*) 'Allocating Ielecj_phys_mat_pres with', sr%n_electrode_j-1 , n_steps
-        allocate( IelecJ_phys_mat_pres(sr%n_electrode_j-1 , n_steps) )
-        IelecJ_phys_mat_pres(:,:) = 0.d0
-    end if   
+      !!! IelecJ_phys_mat_full 
+      if (.not. allocated (IelecJ_phys_mat_past_full)) then 
+          write(*,*) 'Allocating Ielecj_phys_mat_past_full with', sr%n_electrode_j, n_steps
+          allocate( IelecJ_phys_mat_past_full(sr%n_electrode_j , n_steps) )
+          IelecJ_phys_mat_past_full(:,:) = 0.d0
+      end if  
+      if (.not. allocated (IelecJ_phys_mat_pres_full)) then 
+          write(*,*) 'Allocating Ielecj_phys_mat_pres_full with', sr%n_electrode_j, n_steps
+          allocate( IelecJ_phys_mat_pres_full(sr%n_electrode_j , n_steps) )
+          IelecJ_phys_mat_pres_full(:,:) = 0.d0
+      end if  
 
-    !!! Ielecw_phys_mat_full 
-    if (.not. allocated (Ielecw_phys_mat_past_full)) then 
-      write(*,*) 'Allocating Ielecw_phys_mat_past_full with', sr%n_electrode_w, n_steps
-      allocate( Ielecw_phys_mat_past_full(sr%n_electrode_w , n_steps) )
-      Ielecw_phys_mat_past_full(:,:) = 0.d0
-    end if
+    
 
-    if (.not. allocated (Ielecw_phys_mat_pres_full)) then 
-      write(*,*) 'Allocating Ielecw_phys_mat_pres_full with', sr%n_electrode_w, n_steps
-      allocate( Ielecw_phys_mat_pres_full(sr%n_electrode_w , n_steps) )
-      Ielecw_phys_mat_pres_full(:,:) = 0.d0
-    end if
+      if (index_now >= 2) then
+        ! I_elec_pre are calculated at the previous time step
+        Ielecw_phys_mat_past(:,index_now-1) = Ielec_w_pre(:) 
+        IelecJ_phys_mat_past(:,index_now-1) = Ielec_J_pre(:)
+        Ielecw_phys_mat_past_full(:,index_now-1) = Ielec_w_pre_full(:)
+        IelecJ_phys_mat_past_full(:,index_now-1) = Ielec_J_pre_full(:)
+      endif
+      ! I_elec_now are calculated at current time step
+      Ielecw_phys_mat_pres(:,index_now) = Ielec_w_now(:) 
+      IelecJ_phys_mat_pres(:,index_now) = Ielec_J_now(:)
+      Ielecw_phys_mat_pres_full(:,index_now) = Ielec_w_now_full(:)
+      IelecJ_phys_mat_pres_full(:,index_now) = Ielec_J_now_full(:)
+       
+      if (my_id .eq. 0) then 
 
-    !!! IelecJ_phys_mat_full 
-    if (.not. allocated (IelecJ_phys_mat_past_full)) then 
-        write(*,*) 'Allocating Ielecj_phys_mat_past_full with', sr%n_electrode_j, n_steps
-        allocate( IelecJ_phys_mat_past_full(sr%n_electrode_j , n_steps) )
-        IelecJ_phys_mat_past_full(:,:) = 0.d0
-    end if  
-    if (.not. allocated (IelecJ_phys_mat_pres_full)) then 
-        write(*,*) 'Allocating Ielecj_phys_mat_pres_full with', sr%n_electrode_j, n_steps
-        allocate( IelecJ_phys_mat_pres_full(sr%n_electrode_j , n_steps) )
-        IelecJ_phys_mat_pres_full(:,:) = 0.d0
-    end if  
+        open(unit=10, file="Ielecw_phys_mat_past.txt", status="replace")
+        do i = 1, n_wall_curr_e
+          write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_past(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-    if (index_now >= 2) then
-      ! I_elec_pre are calculated at the previous time step
-      Ielecw_phys_mat_past(:,index_now-1) = Ielec_w_pre(:) 
-      IelecJ_phys_mat_past(:,index_now-1) = Ielec_J_pre(:)
-      Ielecw_phys_mat_past_full(:,index_now-1) = Ielec_w_pre_full(:)
-      IelecJ_phys_mat_past_full(:,index_now-1) = Ielec_J_pre_full(:)
-    endif
-    ! I_elec_now are calculated at current time step
-    Ielecw_phys_mat_pres(:,index_now) = Ielec_w_now(:) 
-    IelecJ_phys_mat_pres(:,index_now) = Ielec_J_now(:)
-    Ielecw_phys_mat_pres_full(:,index_now) = Ielec_w_now_full(:)
-    IelecJ_phys_mat_pres_full(:,index_now) = Ielec_J_now_full(:)
+        open(unit=10, file="IelecJ_phys_mat_past.txt", status="replace")
+        do i = 1, n_shell_curr_e
+          write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_past(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-    if (my_id .eq. 0) then 
+        open(unit=10, file="Ielecw_phys_mat_pres.txt", status="replace")
+        do i = 1, n_wall_curr_e
+          write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_pres(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="Ielecw_phys_mat_past.txt", status="replace")
-      do i = 1, n_wall_curr_e
-        write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_past(i,j), j = 1, n_steps)
-      end do
-      close(10)
+        open(unit=10, file="IelecJ_phys_mat_pres.txt", status="replace")
+        do i = 1, n_shell_curr_e
+          write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_pres(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="IelecJ_phys_mat_past.txt", status="replace")
-      do i = 1, n_shell_curr_e
-        write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_past(i,j), j = 1, n_steps)
-      end do
-      close(10)
+        open(unit=10, file="Ielecw_phys_mat_past_full.txt", status="replace")
+        do i = 1, sr%n_electrode_w
+          write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_past_full(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="Ielecw_phys_mat_pres.txt", status="replace")
-      do i = 1, n_wall_curr_e
-        write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_pres(i,j), j = 1, n_steps)
-      end do
-      close(10)
+        open(unit=10, file="IelecJ_phys_mat_past_full.txt", status="replace")
+        do i = 1, sr%n_electrode_J
+          write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_past_full(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="IelecJ_phys_mat_pres.txt", status="replace")
-      do i = 1, n_shell_curr_e
-        write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_pres(i,j), j = 1, n_steps)
-      end do
-      close(10)
+        open(unit=10, file="Ielecw_phys_mat_pres_full.txt", status="replace")
+        do i = 1, sr%n_electrode_w
+          write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_pres_full(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="Ielecw_phys_mat_past_full.txt", status="replace")
-      do i = 1, sr%n_electrode_w
-        write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_past_full(i,j), j = 1, n_steps)
-      end do
-      close(10)
+        open(unit=10, file="IelecJ_phys_mat_pres_full.txt", status="replace")
+        do i = 1, sr%n_electrode_J
+          write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_pres_full(i,j), j = 1, n_steps)
+        end do
+        close(10)
 
-      open(unit=10, file="IelecJ_phys_mat_past_full.txt", status="replace")
-      do i = 1, sr%n_electrode_J
-        write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_past_full(i,j), j = 1, n_steps)
-      end do
-      close(10)
-
-      open(unit=10, file="Ielecw_phys_mat_pres_full.txt", status="replace")
-      do i = 1, sr%n_electrode_w
-        write(10,'(*(ES24.16,1X))') (Ielecw_phys_mat_pres_full(i,j), j = 1, n_steps)
-      end do
-      close(10)
-
-      open(unit=10, file="IelecJ_phys_mat_pres_full.txt", status="replace")
-      do i = 1, sr%n_electrode_J
-        write(10,'(*(ES24.16,1X))') (IelecJ_phys_mat_pres_full(i,j), j = 1, n_steps)
-      end do
-      close(10)
-
-    endif
+      endif
+    endif  ! debug_jacobian
 
     if (debug) then 
       if (my_id .eq. 0) write(*,*) 'HALO TIME STEPPING: Writing J_normal_halo_time_stepping.dat'
@@ -3062,68 +3082,7 @@ module vacuum
       deltaIelec_full(i) = sum(sr%Jmat_J(i,:)*deltaJn(:))
       end do
       dIelec_J(:) = deltaIelec_full(1:sr%n_electrode_J-1)
-      !endif
       
-      if (index_now .eq. 2) then 
-
-        OPEN(UNIT=12, FILE="I_elec_w_pre_2_stepping.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="delta_I_elec_w_1_stepping.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) dIelec_w(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="I_elec_w_now_1.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w_pre(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="I_elec_J_now_1.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_J-1
-          WRITE(12,*) Ielec_J_pre(k)
-        END DO
-
-      endif 
-
-      if (index_now .eq. 3) then 
-
-        OPEN(UNIT=12, FILE="I_elec_w_pre_3_stepping.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="delta_I_elec_w_2_stepping.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) dIelec_w(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="I_elec_w_now_2.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w_pre(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="I_elec_J_now_2.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_J-1
-          WRITE(12,*) Ielec_J_pre(k)
-        END DO
-
-      endif 
-      
-      if (index_now .eq. 4) then 
-        OPEN(UNIT=12, FILE="I_elec_w_now_3.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w_pre(k)
-        END DO
-
-        OPEN(UNIT=12, FILE="I_elec_J_now_3.dat", ACTION="write", STATUS="replace")
-        DO k=1,sr%n_electrode_J-1
-          WRITE(12,*) Ielec_J_pre(k)
-        END DO
-      endif
-
       ! ---- UPDATE THE PRESENT ELECTRODE CURRENTS
       ! --- Initialization from the reference
       if (index_now .eq. 1) then
@@ -3138,19 +3097,6 @@ module vacuum
       ! SHELL
       Ielec_J(:) = Ielec_J(:) + dIelec_J(:)
 
-      if (index_now .eq. 2) then 
-        OPEN(UNIT=12, FILE="I_elec_w_post_2_stepping.dat", ACTION="write", STATUS="replace" )
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w(k)
-        END DO
-      endif
-
-      if (index_now .eq. 3) then 
-        OPEN(UNIT=12, FILE="I_elec_w_post_3_stepping.dat", ACTION="write", STATUS="replace" )
-        DO k=1,sr%n_electrode_w-1
-          WRITE(12,*) Ielec_w(k)
-        END DO
-      endif
 
       !  instant n : I(n-1) --> I(n)  ALL DELTAS ARE DELTA(n-1)
 
@@ -3354,9 +3300,12 @@ module vacuum
     
     if (.not. allocated(fourier)) allocate(fourier(npol,ndim))
 
-    !< Get the right mode number
+    !< Get the right mode number (e.g. n=0,n=1)
 
     mode_n = mode_number(sr%i_tor)
+
+    ! For sr%itor = [1 2 3] mode_n contains [0 1 1]
+
     ! if (my_id .eq. 0) then
     ! open(unit=12, file="mode_n.dat", action='write', status='replace')
     ! do i = 1, sr%n_tor
@@ -3367,7 +3316,7 @@ module vacuum
 
     !< calculate real harmonics from JOREK input
     !if (my_id .eq. 0 ) write(*,*) 'itor_J = ', itor_J
-    itor = itor_fourier(itor_J)
+    !itor = itor_fourier(itor_J)
     !if (my_id .eq. 0 ) write(*,*) 'itor = ', itor 
     is_c = is_c_JOREK(itor_J)
 
@@ -3381,14 +3330,14 @@ module vacuum
        i_start = (jphi-1)*npol + 1
        i_end   =  jphi   *npol
        if(is_c) then
-          fourier(:,:)   = fourier(:,:) + 2*cos(phi * mode_n(itor) )/ntor_f * f(i_start:i_end,:)
+          fourier(:,:)   = fourier(:,:) + 2*cos(phi * mode_n(itor_J) )/ntor_f * f(i_start:i_end,:)
        else
           ! minus from the JOREK convention, phi has to be given in realspace convention
-          fourier(:,:)   = fourier(:,:) + 2*sin(phi * mode_n(itor) )/ntor_f * f(i_start:i_end,:)
+          fourier(:,:)   = fourier(:,:) + 2*sin(phi * mode_n(itor_J) )/ntor_f * f(i_start:i_end,:)
       end if
    end do
 
-   if (mode_n(itor)==0) fourier=fourier/2.d0
+   if (mode_n(itor_J)==0) fourier=fourier/2.d0
 
   end subroutine calc_fourier_coeff_single
 
