@@ -622,7 +622,7 @@ module vacuum
 
         if (halo_freeb .AND. CARIDDI_mode) then
 
-          read(file_handle) n_wall_curr_i, n_wall_curr_e, n_shell_curr_e, n_wall_curr_e,n_dof_starwall
+          read(file_handle) n_wall_curr_i, n_wall_curr_e, n_shell_curr_e ,n_dof_starwall
 
           if ( allocated(wall_curr_i) ) deallocate(wall_curr_i)
           allocate( wall_curr_i(n_wall_curr_i) )
@@ -2641,6 +2641,7 @@ module vacuum
   integer             :: e_bndelem, e_vertex, e_node, e_node_bnd, s_node_bnd, e_dof, e_index, e_dir, e_tor, e_harm, e_resp
   logical             :: force_balance
   real*8              :: phi_query, J_R_gauss,J_Z_gauss,J_phi_gauss,dJ_R_dt_gauss,dJ_Z_dt_gauss,dJ_phi_dt_gauss
+  real*8              :: J_R_next_gauss, J_Z_next_gauss, J_phi_next_gauss
   real*8              :: ds_dl , n_R, n_Z
   real*8, ALLOCATABLE :: Jn_gauss_vec(:), Jnbez_gauss_vec(:), dJn_dt_gauss_vec(:), dJn_gauss_vec(:), dJnbez_gauss_vec(:)
   real*8              :: Ielecw_gauss_full(sr%n_electrode_w), IelecJ_gauss_full(sr%n_electrode_J)
@@ -3267,7 +3268,8 @@ module vacuum
           do ms = 1,n_gauss 
 
             call jphi_gaussian_rotated_source( R(ms),Z(ms),phi_query,  &
-                                            J_R_gauss,J_Z_gauss,J_phi_gauss,dJ_R_dt_gauss,dJ_Z_dt_gauss,dJ_phi_dt_gauss)
+                                            J_R_gauss,J_Z_gauss,J_phi_gauss,dJ_R_dt_gauss,dJ_Z_dt_gauss,dJ_phi_dt_gauss, &
+                                            J_R_next_gauss, J_Z_next_gauss, J_phi_next_gauss)
             
             ! Rescale
             J_R_gauss = J_R_gauss * fact_mu0
@@ -3276,6 +3278,9 @@ module vacuum
             dJ_R_dt_gauss = dJ_R_dt_gauss* fact_mu0
             dJ_Z_dt_gauss = dJ_Z_dt_gauss* fact_mu0
             dJ_phi_dt_gauss =dJ_phi_dt_gauss* fact_mu0
+            J_R_next_gauss = J_R_next_gauss * fact_mu0
+            J_Z_next_gauss = J_Z_next_gauss * fact_mu0
+            J_phi_next_gauss = J_phi_next_gauss * fact_mu0
 
             ! Compute normal unit vector with boundary element orientation
             ds_dl = sqrt(R_s(ms)**2 + Z_s(ms)**2)
@@ -3288,7 +3293,10 @@ module vacuum
             Jn_gauss_vec(index) = J_R_gauss * n_R + J_Z_gauss * n_Z
             dJn_dt_gauss_vec(index) = dJ_R_dt_gauss * n_R + dJ_Z_dt_gauss * n_Z
             ! Calculate variation at instant (n)
-            dJn_gauss_vec(index) = dJn_dt_gauss_vec(index)  * tstep
+            !dJn_gauss_vec(index) = dJn_dt_gauss_vec(index)  * tstep
+
+            ! Calculate variation by subtracting value in the future
+            dJn_gauss_vec(index) = ( J_R_next_gauss - J_R_gauss ) * n_R + ( J_Z_next_gauss - J_Z_gauss ) * n_Z
 
           enddo ! end ms
         enddo ! end m_plane
@@ -3550,21 +3558,21 @@ module vacuum
     
     if (.not. allocated(fourier)) allocate(fourier(npol,ndim))
 
-    !< Get the right mode number
+    !< Get the right mode number (n=0, n=1 etc.)
 
     mode_n = mode_number(sr%i_tor)
-    ! if (my_id .eq. 0) then
-    ! open(unit=12, file="mode_n.dat", action='write', status='replace')
-    ! do i = 1, sr%n_tor
-    !   write(12,*) mode_n(i)
-    ! enddo 
-    ! close(12)
-    ! endif
+    if (my_id .eq. 0) then
+    open(unit=12, file="mode_n.dat", action='write', status='replace')
+    do i = 1, sr%n_tor
+      write(12,*) mode_n(i)
+    enddo 
+    close(12)
+    endif
 
     !< calculate real harmonics from JOREK input
-    !if (my_id .eq. 0 ) write(*,*) 'itor_J = ', itor_J
-    itor = itor_fourier(itor_J)
-    !if (my_id .eq. 0 ) write(*,*) 'itor = ', itor 
+    ! if (my_id .eq. 0 ) write(*,*) 'itor_J = ', itor_J
+    ! itor = itor_fourier(itor_J)
+    ! if (my_id .eq. 0 ) write(*,*) 'itor = ', itor 
     is_c = is_c_JOREK(itor_J)
 
     fourier=0.d0
@@ -3577,14 +3585,14 @@ module vacuum
        i_start = (jphi-1)*npol + 1
        i_end   =  jphi   *npol
        if(is_c) then
-          fourier(:,:)   = fourier(:,:) + 2*cos(phi * mode_n(itor) )/ntor_f * f(i_start:i_end,:)
+          fourier(:,:)   = fourier(:,:) + 2*cos(phi * mode_n(itor_J) )/ntor_f * f(i_start:i_end,:)
        else
           ! minus from the JOREK convention, phi has to be given in realspace convention
-          fourier(:,:)   = fourier(:,:) + 2*sin(phi * mode_n(itor) )/ntor_f * f(i_start:i_end,:)
+          fourier(:,:)   = fourier(:,:) + 2*sin(phi * mode_n(itor_J) )/ntor_f * f(i_start:i_end,:)
       end if
    end do
 
-   if (mode_n(itor)==0) fourier=fourier/2.d0
+   if (mode_n(itor_J)==0) fourier=fourier/2.d0
 
   end subroutine calc_fourier_coeff_single
 
@@ -3941,7 +3949,7 @@ end subroutine calc_fourier_coeff_complex
   integer             :: i
   
   do i = 1, sr%n_tor
-
+  
     if (JOREK_harmonics(i) .eq. 1 ) mode_n(i) = 0
     
     if (mod(JOREK_harmonics(i),2) .eq. 0) then

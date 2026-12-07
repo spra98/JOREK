@@ -8,7 +8,7 @@
 !> phys_module.f90.
 module mod_jphi_gaussian_source
   use mod_settings
-  use phys_module, only: jgs_amplitude, jgs_R0, jgs_Z0, jgs_width, jgs_tilt_angle, jgs_ramp_time, t_now
+  use phys_module, only: jgs_amplitude, jgs_R0, jgs_Z0, jgs_width, jgs_tilt_angle, jgs_ramp_time, t_now, tstep
   use mod_coordinate_transforms, only: cylindrical_to_cartesian, cartesian_to_cylindrical, &
                                         vector_cylindrical_to_cartesian, vector_cartesian_to_cylindrical, &
                                         rotate_vectors_cart_y
@@ -50,12 +50,14 @@ contains
   !> (always fully on).
   pure function jgs_ramp_scale(t) result(scale)
     real*8, intent(in) :: t
-    real*8             :: scale
+    real*8             :: scale(2)
 
     if (jgs_ramp_time .le. 0.d0) then
       scale = 1.d0
     else
-      scale = min(1.d0, max(0.d0,t) / jgs_ramp_time)
+      scale(1) = min(1.d0, max(0.d0,t) / jgs_ramp_time)
+      ! Determine scale in the future instant
+      scale(2) = min(1.d0, max(0.d0,t+tstep) / jgs_ramp_time)
     endif
   end function jgs_ramp_scale
 
@@ -132,14 +134,15 @@ contains
   !> source in time, so its time derivative carries through the same (linear)
   !> coordinate transforms as the value itself: evaluate the untilted profile's
   !> value and rate once, then push both through the identical rotate+convert steps.
-  subroutine jphi_gaussian_rotated_source(R,Z,phi,J_R,J_Z,J_phi,dJ_R_dt,dJ_Z_dt,dJ_phi_dt)
+  subroutine jphi_gaussian_rotated_source(R,Z,phi,J_R,J_Z,J_phi, dJ_R_dt,dJ_Z_dt,dJ_phi_dt, J_R_next, J_Z_next, J_phi_next)
     real*8, intent(in)  :: R,Z,phi                !< query point in JOREK coordinates
     real*8, intent(out) :: J_R,J_Z,J_phi          !< current density at the query point
+    real*8, intent(out), OPTIONAL :: J_R_next,J_Z_next,J_phi_next !< current density at the query point in the future
     real*8, intent(out) :: dJ_R_dt,dJ_Z_dt,dJ_phi_dt !< time derivative of the above (ramp only)
 
-    real*8 :: xyz0(3), Jxyz(3), dJxyz_dt(3)
-    real*8 :: cyl0(3), R0, Z0, phi0, Jphi0_full, scale, rate
-    real*8 :: Jcyl(3), dJcyl_dt(3)
+    real*8 :: xyz0(3), Jxyz(3), Jxyz_next(3), dJxyz_dt(3)
+    real*8 :: cyl0(3), R0, Z0, phi0, Jphi0_full, scale(2), scale_now, scale_next, rate
+    real*8 :: Jcyl(3), Jcyl_next(3), dJcyl_dt(3)
 
     ! locate the pre-image of the query point under the tilt
     xyz0 = cylindrical_to_cartesian( (/R,Z,phi/) )
@@ -152,18 +155,31 @@ contains
     ! through the same tilt
     Jphi0_full = jphi_gaussian_axisym(R0,Z0)
     scale      = jgs_ramp_scale(t_now)
+    scale_now  = scale(1)
+    scale_next = scale(2)
     rate       = jgs_ramp_scale_rate(t_now)
 
-    Jxyz     = vector_cylindrical_to_cartesian(phi0, (/0.d0,0.d0,Jphi0_full*scale/))
+    Jxyz     = vector_cylindrical_to_cartesian(phi0, (/0.d0,0.d0,Jphi0_full*scale_now/))
     dJxyz_dt = vector_cylindrical_to_cartesian(phi0, (/0.d0,0.d0,Jphi0_full*rate /))
 
     Jxyz     = rotate_cart_y_vec3(jgs_tilt_angle,Jxyz)
     dJxyz_dt = rotate_cart_y_vec3(jgs_tilt_angle,dJxyz_dt)
 
+    if (present(J_R_next) .and. present(J_Z_next) .and. present(J_phi_next)) then 
+      Jxyz_next= vector_cylindrical_to_cartesian(phi0, (/0.d0,0.d0,Jphi0_full*scale_next/))
+      Jxyz_next= rotate_cart_y_vec3(jgs_tilt_angle,Jxyz_next)
+    endif
+
     Jcyl     = vector_cartesian_to_cylindrical(phi, Jxyz)
     dJcyl_dt = vector_cartesian_to_cylindrical(phi, dJxyz_dt)
     J_R = Jcyl(1); J_Z = Jcyl(2); J_phi = Jcyl(3)
     dJ_R_dt = dJcyl_dt(1); dJ_Z_dt = dJcyl_dt(2); dJ_phi_dt = dJcyl_dt(3)
+
+    if (present(J_R_next) .and. present(J_Z_next) .and. present(J_phi_next)) then 
+      Jcyl_next= vector_cartesian_to_cylindrical(phi, Jxyz_next)
+      J_R_next = Jcyl_next(1) ; J_Z_next = Jcyl_next(2); J_phi_next = Jcyl_next(3)
+    endif
+
   end subroutine jphi_gaussian_rotated_source
 
   subroutine Ip_gaussian_asymm(zj, mp, ms, mt, BigR, x_s, x_t ,y_s, y_t)

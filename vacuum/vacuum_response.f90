@@ -2579,11 +2579,13 @@ module vacuum_response
                 wall_curr_e(:), .true., contrib_iwe, .true.)
 
           if (my_id .eq. 0) write(*,*) 'Writing contrib_iwe_Bez.dat'
-          open(unit=12, file="contrib_iwe_bez.dat", status="replace", action="write", form="formatted")
-          do i = 1,n_dof_starwall
-            write(12,*) contrib_iwe(i)
-          end do
-          close(12)
+          if (my_id .eq. 0) then 
+            open(unit=12, file="contrib_iwe_bez.dat", status="replace", action="write", form="formatted")
+            do i = 1,n_dof_starwall
+              write(12,*) contrib_iwe(i)
+            end do
+            close(12)
+          endif
 
           if (.not. allocated(contrib_ieleq)) allocate(contrib_ieleq(n_dof_starwall))
           contrib_ieleq = 0.d0 
