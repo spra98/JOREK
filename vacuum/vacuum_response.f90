@@ -2486,7 +2486,7 @@ module vacuum_response
 
     ! --- Determine vectors of the psi and deltapsi boundary values.
     if (halo_freeb) then 
-      call det_psibnd_vec(bnd_node_list, node_list, psibnd_vec, dpsibnd_vec, dzjbnd_vec,  psibnd_coils)
+      call det_psibnd_vec(bnd_node_list, node_list, psibnd_vec, dpsibnd_vec,  psibnd_coils, dzjbnd_vec)
     else 
       call det_psibnd_vec(bnd_node_list, node_list, psibnd_vec, dpsibnd_vec,  psibnd_coils)
     endif
@@ -2932,7 +2932,7 @@ module vacuum_response
   
   
   !> Determine vectors of the psi and deltapsi values at the boundary.
-  subroutine det_psibnd_vec(bnd_node_list, node_list, psibnd_vec, dpsibnd_vec, dzjbnd_vec, psibnd_coils)
+  subroutine det_psibnd_vec(bnd_node_list, node_list, psibnd_vec, dpsibnd_vec, psibnd_coils, dzjbnd_vec)
 
     use data_structure, only: type_node_list, type_bnd_node_list
 
